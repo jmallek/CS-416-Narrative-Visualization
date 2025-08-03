@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Global CO₂ Emissions: A Narrative Visualization</title>
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <script src="https://unpkg.com/topojson-client@3"></script>
+  <style>
+    body { font-family: sans-serif; background: #f9f9f9; margin: 0; }
+    #container { max-width: 900px; margin: 40px auto; background: #fff; border-radius: 8px; box-shadow: 0 2px 8px #ccc; padding: 32px; }
+    h2 { margin-top: 0; }
+    #viz { margin: 0 auto; display: block; }
+    #annotation { background: #eee; border-left: 4px solid #888; padding: 16px; margin-top: 16px; border-radius: 4px; }
+    #controls { margin-top: 24px; text-align: right; }
+    button { background: #1976d2; color: #fff; border: none; border-radius: 4px; padding: 8px 20px; margin-left: 8px; font-size: 1em; cursor: pointer; }
+    button:disabled { background: #aaa; cursor: not-allowed; }
+    .tooltip { position: absolute; pointer-events: none; background: #333; color: #fff; padding: 6px 10px; border-radius: 4px; font-size: 0.95em; }
+    .country:hover { stroke: #1976d2; stroke-width: 2; }
+  </style>
+</head>
+<body>
+  <div id="container">
+    <h2 id="scene-title"></h2>
+    <svg id="viz" width="800" height="420"></svg>
+    <div id="annotation"></div>
+    <div id="controls">
+      <button id="back">Back</button>
+      <button id="next">Next</button>
+    </div>
+  </div>
+  <div id="tooltip" class="tooltip" style="display:none"></div>
+  <script>
+    // Parameters (state)
+    let sceneIndex = 0;
+    let selectedCountry = null;
+    const scenes = [sceneGlobalTrend, sceneTopEmitters, sceneMapExplore];
+    const sceneTitles = [
+      "Global CO₂ Emissions Over Time",
+      "Top 5 CO₂ Emitting Countries (2021)",
+      "Explore CO₂ Emissions by Country"
+    ];
+    const annotations = [
+      "<b>Global emissions have risen dramatically since 1960.</b> The 2008 financial crisis and COVID-19 pandemic caused temporary dips, but the overall trend is upward.",
+      "<b>Just a few countries account for most emissions.</b> In 2021, China, the US, and India were the top emitters, with China having over double the emissions of either of the other two.",
+      "<b>Now, explore emissions by country.</b> Hover over a country to see its emissions in 2021."
+    ];
+
+    // Data URLs (replace with your own if needed)
+    const emissionsURL = "https://raw.githubusercontent.com/owid/co2-data/master/owid-co2-data.csv";
+    const worldMapURL = "https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json";
+
+    // Data holders
+    let emissionsData, world, countries;
+
+    // Load data
+    Promise.all([
+      d3.csv(emissionsURL, d3.autoType),
+      d3.json(worldMapURL)
+    ]).then(([emissions, worldData]) => {
+      emissionsData = emissions.filter(d => d.year >= 1960 && d.iso_code && d.iso_code.length === 3);
+      world = worldData;
+      countries = topojson.feature(world, world.objects.countries).features;
+      showScene();
+    });
+
+    // Scene rendering
+    function showScene() {
+      d3.select("#scene-title").text(sceneTitles[sceneIndex]);
+      d3.select("#annotation").html(annotations[sceneIndex]);
+      d3.select("#viz").html(""); // Clear SVG
+      scenes[sceneIndex]();
+      d3.select("#back").attr("disabled", sceneIndex === 0 ? true : null);
+      d3.select("#next").attr("disabled", sceneIndex === scenes.length - 1 ? true : null);
+    }
+
+    // Scene 1: Global trend line chart
+    function sceneGlobalTrend() {
+      const svg = d3.select("#viz");
+      const width = +svg.attr("width"), height = +svg.attr("height");
+      const global = d3.rollup(emissionsData, v => d3.sum(v, d => d.co2), d => d.year);
+      const years = Array.from(global.keys()).sort((a, b) => a - b);
+      const values = years.map(y => global.get(y));
+      const x = d3.scaleLinear().domain(d3.extent(years)).range([60, width-30]);
+      const y = d3.scaleLinear().domain([0, d3.max(values)]).range([height-50, 40]);
+      // Axis
+      svg.append("g").attr("transform", `translate(0,${height-50})`).call(d3.axisBottom(x).tickFormat(d3.format("d")));
+      svg.append("g").attr("transform", `translate(60,0)`).call(d3.axisLeft(y));
+      // Line
+      svg.append("path")
+        .datum(years.map(y => ({year: y, value: global.get(y)})))
+        .attr("fill", "none").attr("stroke", "#1976d2").attr("stroke-width", 3)
+        .attr("d", d3.line().x(d => x(d.year)).y(d => y(d.value)));
+      // Annotation marker
+      svg.append("circle")
+        .attr("cx", x(2008)).attr("cy", y(global.get(2008))).attr("r", 6)
+        .attr("fill", "#e53935");
+      svg.append("text")
+        .attr("x", x(2008)+10).attr("y", y(global.get(2008))-10)
+        .text("2008 Financial Crisis").attr("fill", "#e53935").attr("font-size", "13px");
+      svg.append("circle")
+        .attr("cx", x(2020)).attr("cy", y(global.get(2020))).attr("r", 6)
+        .attr("fill", "#e53935");
+      svg.append("text")
+        .attr("x", x(2020)+10).attr("y", y(global.get(2020))-10)
+        .text("Covid-19").attr("fill", "#e53935").attr("font-size", "13px");
+      // Y label
+      svg.append("text")
+        .attr("x", 10).attr("y", 30).text("CO₂ Emissions (million tonnes)").attr("font-size", "13px");
+    }
+
+    // Scene 2: Top emitters bar chart
+    function sceneTopEmitters() {
+      const svg = d3.select("#viz");
+      const width = +svg.attr("width"), height = +svg.attr("height");
+      const year = 2021;
+      const byCountry = d3.rollups(
+        emissionsData.filter(d => d.year === year && d.co2),
+        v => d3.sum(v, d => d.co2),
+        d => d.country
+      );
+      const top5 = byCountry.sort((a, b) => d3.descending(a[1], b[1])).slice(0, 5);
+      const x = d3.scaleLinear().domain([0, d3.max(top5, d => d[1])]).range([150, width-40]);
+      const y = d3.scaleBand().domain(top5.map(d => d[0])).range([60, height-60]).padding(0.2);
+      // Axis
+      svg.append("g").attr("transform", `translate(0,${height-60})`).call(d3.axisBottom(x).ticks(5));
+      svg.append("g").attr("transform", `translate(150,0)`).call(d3.axisLeft(y));
+      // Bars
+      svg.selectAll("rect")
+        .data(top5)
+        .enter().append("rect")
+        .attr("x", x(0)).attr("y", d => y(d[0]))
+        .attr("width", d => x(d[1]) - x(0)).attr("height", y.bandwidth())
+        .attr("fill", "#1976d2");
+      // Annotation marker
+    }
+
+    // Scene 3: Interactive map
+    function sceneMapExplore() {
+      const svg = d3.select("#viz");
+      const width = +svg.attr("width"), height = +svg.attr("height");
+      const projection = d3.geoNaturalEarth1().fitSize([width-20, height-20], {type: "Sphere"});
+      const path = d3.geoPath(projection);
+      // Get 2021 emissions by ISO code
+      const year = 2021;
+      // Map for country name corrections (map name -> emissions data name)
+      const nameCorrections = {
+        "united states of america": "united states",
+        "dem. rep. congo": "democratic republic of congo",
+        "central african rep.": "central african republic",
+        "s. sudan": "south sudan",
+        "côte d'ivoire": "cote d'ivoire",
+        "bosnia and herz.": "bosnia and herzegovina",
+        "czechia": "czechia",
+        "eswatini": "eswatini",
+        "myanmar": "myanmar",
+        "macedonia": "north macedonia",
+        "south korea": "south korea",
+        "north korea": "north korea",
+        "laos": "laos",
+        "slovakia": "slovakia",
+        "ivory coast": "cote d'ivoire",
+        "cape verde": "cabo verde",
+        "timor-leste": "east timor",
+        "vatican": "vatican city",
+        "palestine": "palestinine",
+        "russia": "russia",
+        "moldova": "moldova",
+        "venezuela": "venezuela",
+        "syria": "syria",
+        "tanzania": "tanzania",
+        "viet nam": "vietnam",
+        "brunei": "brunei",
+        "iran": "iran",
+        "bolivia": "bolivia",
+        "british virgin islands": "british virgin islands",
+        "us virgin islands": "united states virgin islands",
+        "gambia": "gambia",
+        "bahamas": "bahamas",
+        "the bahamas": "bahamas",
+        "the gambia": "gambia",
+        "republic of the congo": "congo",
+        "congo": "congo",
+        "curaçao": "curacao",
+        "réunion": "reunion",
+        "guinea-bissau": "guinea-bissau",
+        "st. vincent and the grenadines": "saint vincent and the grenadines",
+        "st. kitts and nevis": "saint kitts and nevis",
+        "st. lucia": "saint lucia",
+        "antigua and barb.": "antigua and barbuda",
+        "trinidad and tobago": "trinidad and tobago",
+        "solomon is.": "solomon islands",
+        "são tomé and príncipe": "sao tome and principe",
+        "dominican rep.": "dominican republic",
+        "eq. guinea": "equatorial guinea",
+        "swaziland": "swaziland",
+        "micronesia": "micronesia (country)",
+        "st. pierre and miquelon": "saint pierre and miquelon",
+        "antarctica": "antarctica",
+        "kosovo": "kosovo",
+        "n. cyprus": "cyprus",
+      };
+      // Build a lookup from country name to ISO code using emissions data
+      const nameToISO = new Map();
+      emissionsData.forEach(d => {
+        if (d.year === year && d.iso_code && d.country) {
+          nameToISO.set(d.country.trim().toLowerCase(), d.iso_code);
+        }
+      });
+      // Build a lookup from ISO code to emissions
+      const byISO = d3.rollup(
+        emissionsData.filter(d => d.year === year && d.co2),
+        v => d3.sum(v, d => d.co2),
+        d => d.iso_code
+      );
+      // Color scale
+      const color = d3.scaleSequential(d3.interpolateReds)
+        .domain([0, d3.max(Array.from(byISO.values()))]);
+      // Draw countries
+      svg.selectAll("path")
+        .data(countries)
+        .enter().append("path")
+        .attr("d", path)
+        .attr("class", "country")
+        .attr("fill", d => {
+          let countryName = d.properties.name ? d.properties.name.trim().toLowerCase() : "";
+          // Use correction if available
+          if (nameCorrections[countryName]) {
+            countryName = nameCorrections[countryName];
+          }
+          const iso = nameToISO.get(countryName);
+          const val = iso ? byISO.get(iso) : null;
+          return val ? color(val) : "#eee";
+        })
+        .on("mousemove", function(event, d) {
+          let countryName = d.properties.name ? d.properties.name.trim().toLowerCase() : "";
+          if (nameCorrections[countryName]) {
+            countryName = nameCorrections[countryName];
+          }
+          const iso = nameToISO.get(countryName);
+          const val = iso ? byISO.get(iso) : null;
+          selectedCountry = d;
+          d3.select("#tooltip")
+            .style("display", "block")
+            .style("left", (event.pageX+10)+"px")
+            .style("top", (event.pageY-20)+"px")
+            .html(`<b>${d.properties.name}</b><br>CO₂: ${val ? d3.format(",.0f")(val) : "N/A"} Mt (2021)`);
+          d3.select(this).attr("stroke", "#1976d2").attr("stroke-width", 2);
+        })
+        .on("mouseout", function() {
+          d3.select("#tooltip").style("display", "none");
+          d3.select(this).attr("stroke", null);
+        });
+      // Legend (improved: horizontal gradient bar with non-overlapping axis)
+      const legendWidth = 180, legendHeight = 16;
+      const legendMargin = 20;
+      const legendMin = color.domain()[0], legendMax = color.domain()[1];
+      const legendX = d3.scaleLinear().domain([legendMin, legendMax]).range([0, legendWidth]);
+      const legend = svg.append("g").attr("transform", `translate(${width-legendWidth-legendMargin},${height-legendHeight-legendMargin})`);
+      // Gradient definition
+      const defs = svg.append("defs");
+      const gradientId = "legend-gradient";
+      const gradient = defs.append("linearGradient")
+        .attr("id", gradientId)
+        .attr("x1", "0%")
+        .attr("x2", "100%")
+        .attr("y1", "0%")
+        .attr("y2", "0%");
+      for (let i = 0; i <= 100; i += 1) {
+        gradient.append("stop")
+          .attr("offset", `${i}%`)
+          .attr("stop-color", color(legendMin + (legendMax-legendMin)*i/100));
+      }
+      legend.append("rect")
+        .attr("x", 0)
+        .attr("y", 0)
+        .attr("width", legendWidth)
+        .attr("height", legendHeight)
+        .style("fill", `url(#${gradientId})`)
+        .attr("stroke", "#ccc");
+      // Axis for legend
+      const legendAxis = d3.axisBottom(legendX)
+        .ticks(5)
+        .tickFormat(d3.format(",.0f"));
+      legend.append("g")
+        .attr("transform", `translate(0,${legendHeight})`)
+        .call(legendAxis)
+        .selectAll("text")
+        .style("font-size", "11px");
+      legend.append("text")
+        .attr("x", 0)
+        .attr("y", -5)
+        .text("CO₂ (Mt)")
+        .attr("font-size", "12px");
+    }
+
+    // Controls
+    d3.select("#back").on("click", () => { if (sceneIndex > 0) { sceneIndex--; showScene(); } });
+    d3.select("#next").on("click", () => { if (sceneIndex < scenes.length-1) { sceneIndex++; showScene(); } });
+  </script>
+</body>
+</html>
